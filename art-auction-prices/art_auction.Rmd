@@ -1,0 +1,1036 @@
+---
+title: "What Drives Contemporary Art Auction Prices?"
+author: "Stat 139 Final Project (group project), Harvard University, Fall 2026"
+abstract: "Contemporary artworks are unique assets: they have no fundamental value and trade infrequently, so buyers rely on signals about the work, the artist, and the market. Using 34,200 auction sales by 590 leading contemporary artists from 1996 to 2012, we estimate how artwork size, artist prestige, and the 2008 financial crisis relate to inflation-adjusted sale prices. We build from a baseline multiple regression to models that add market controls (auction house tier, country, and a post-2008 indicator), measures of artist prestige, and an interaction between elite award status and the post-2008 period. Larger works sell for more: a 1% increase in size is associated with about a 0.39% higher price. A nested F-test shows that the prestige measures are jointly associated with price after controlling for the artwork and the market, and acquisitions of an artist's work by public institutions have the most consistent positive association. We find no evidence that the price markup for award-winning artists grew after 2008. The estimated change is negative, and it is not statistically significant once repeated sales by the same artist are accounted for using clustered standard errors, random intercepts, fixed effects, and a cluster bootstrap."
+output:
+  pdf_document:
+    number_sections: true
+    latex_engine: pdflatex
+    keep_tex: false
+geometry: margin=2.5cm
+fontsize: 11pt
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+  - \usepackage{tabularx}
+  - \usepackage{array}
+  - \usepackage{fvextra}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.pos = "H", dev = "png", dpi = 200)
+# install.packages(c("sandwich", "lmtest", "lme4", "lmerTest", "car"))
+library(sandwich)  # clustered standard errors
+library(lmtest)    # coeftest(), waldtest(), bptest()
+library(lme4)      # random intercept model
+library(lmerTest)  # p-values for lmer()
+library(car)       # vif()
+fp  <- function(p) ifelse(p < 1e-4, "$<$0.0001", formatC(signif(p, 3), format = "fg", digits = 3))
+fpt <- function(p) sub("$<$", "< ", fp(p), fixed = TRUE)  # for inline text
+pct <- function(b) round(100 * (exp(b) - 1), 1)
+```
+
+# Introduction and Motivation
+
+The value of contemporary art depends on the price placed by a buyer at auction houses. Unlike traditional financial assets, such as stocks and bonds, contemporary artworks have no standardized method of valuation or clearly defined fundamental value. Instead, contemporary art's signals (the artist, the artwork type, and the competing market of buyers) play a role in how much value a work has. Our project asks the question of to what degree these described signals impact the pricing. We will explore which characteristics are associated with higher pricing, how large the associations are when holding other factors constant, and how these relationships changed before and after the 2008 financial crisis.
+
+Prior work on the data set used for this project focused on the prediction of pricing using machine-learning methods and compared the predictive value between visual, what the work looked like, against social features, who the artist is **[1]**. Our project, on the contrary, focuses on interpretable linear models and estimating relationships across market conditions. The goal of this project is to test the magnitudes of these associations.
+
+Our main research question is: **To what degree are artwork, artist, and market characteristics associated with contemporary art auction prices, holding other factors constant, and how did these relationships change before and after the 2008 financial crisis?**
+
+# Data and Exploratory Data Analysis
+
+## Data Description and Source
+
+The `art_auction` dataset contains 34,200 auction transactions of artworks from 1996 to 2012 by artists ranked in the top 1,000 "living contemporary artists" list on ArtFacts.net in January 2015. Each row represents one auction sale. The response variable (`price_usd`) is the final sale price in terms of US dollars. Transactions span multiple years, so we manually adjusted prices in terms of 2012 purchasing power. Then, we took the natural logarithm of this adjusted price (`log_price_2012`) and used this as the primary response in our regression analysis. The "Data Quality" section further describes what insights led us to make this log transformation. Explanatory variables include characteristics associated with artwork (`size_inchsqr`, `genre`), the artist (`age`,`gender`, `education`, `elite_award`, exhibition history, and acquisitions of the artist's work), and the market (of the auction: `year`, `country`, house `tier`), as well as previous sale prices.
+
+As a note, the raw file has 112 columns, which we address in the "Preprocessing and Cleaning" section, but they are not all used in our project, such as the image feature and the auction house's own price estimates.
+
+Artist information was also manually collected from their respective webpages and publicly available databases (ArtNet, ArtPrice, and Blouin Art Index). Auction transaction data from 1996 to 2014 were obtained from Blouin Art Index and cross-checked against publicly available auction records from houses such as Christie's and Sotheby's. The final dataset was limited to transactions through 2012 because publicly available artwork images were unavailable for many later transactions.
+
+The key variables in our analyses are:
+
+\begin{table}[htbp]
+\centering
+\caption{Variables of Interest}
+\small
+\renewcommand{\arraystretch}{1.2}
+\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\textwidth}{
+  >{\raggedright\arraybackslash}p{0.32\textwidth}
+  >{\raggedright\arraybackslash}p{0.15\textwidth}
+  >{\raggedright\arraybackslash}X}
+\hline
+Variable & Type & Role and Representation \\
+\hline
+Sale price (\texttt{price\_usd}) & Continuous & Original nominal sale price, measured in USD \\
+
+Log sale price (\texttt{log\_price}) & Continuous & Natural log of nominal sale price; retained for comparison only \\
+
+Inflation-adjusted price (\texttt{price\_2012}) & Continuous & Sale price expressed in 2012 USD using annual U.S. CPI-U \\
+
+Inflation-adjusted log price (\texttt{log\_price\_2012}) & Continuous & Natural log of sale price in 2012 USD; primary response \\
+
+Artwork size (\texttt{size\_inchsqr}) & Continuous & Artwork characteristic; measured in square inches \\
+
+Log artwork size (\texttt{log\_size}) & Continuous & Natural log of artwork size; baseline predictor \\
+
+Genre (\texttt{genre}) & Categorical & Artwork medium: Photography, Print, Sculpture, Painting, Other \\
+
+Age (\texttt{age}) & Continuous & Artist characteristic; measured in years \\
+
+Gender (\texttt{gender}) & Categorical & Artist characteristic: Male, Female, or missing \\
+
+Education (\texttt{degree}) & Categorical & Artist characteristic: No degree, Undergrad, Grad, or missing \\
+
+Elite award indicator (\texttt{elite\_award}) & Categorical & Artist characteristic: Received / Not received \\
+
+Exhibition history (\texttt{solo\_show}, \texttt{group\_show}, \texttt{fest\_biennal}) & Continuous & Artist characteristics; counts of solo shows, group shows, and festivals/biennials \\
+
+Acquisitions (\texttt{public\_inst}, \texttt{private\_inst}) & Continuous & Artist characteristics; counts of acquisitions of the artist's work by public institutions (museums) and private collectors \\
+
+Previous sale price (\texttt{price\_usd\_prev\_5\_mean}) & Continuous & Mean of previous five sale prices, measured in nominal USD \\
+
+Auction year (\texttt{year}) & Continuous & Market characteristic; calendar year \\
+
+Post-2008 indicator (\texttt{post\_2008}) & Categorical & 0 for 2008 and earlier; 1 for 2009 onward \\
+
+House tier (\texttt{tier}) & Categorical & Auction house tier \\
+
+Country (\texttt{country}) & Categorical & Auction location \\
+
+Artist group (\texttt{artist\_id}) & Categorical & Reconstructed proxy for the artist, used only in the sensitivity check for repeated sales \\
+\hline
+\end{tabularx}
+\end{table} \newpage
+
+```{r load, echo=FALSE}
+art <- read.csv("data/art_auction.csv", check.names = FALSE)
+
+names(art)[names(art) == ""] <- "row_id"
+
+```
+
+## Preprocessing and Cleaning
+
+```{r cleaning, echo=FALSE}
+collapse_dummies <- function(data, cols, labels) {
+  labels[max.col(as.matrix(data[, cols]), ties.method = "first")]
+}
+
+art$log_price <- log(art$price_usd)
+art$log_size  <- log(art$size_inchsqr)
+
+art$genre <- "Other"
+art$genre[art$Genre___Painting == 1]    <- "Painting"
+art$genre[art$Genre___Sculpture == 1]   <- "Sculpture"
+art$genre[art$Genre___Print == 1]       <- "Print"
+art$genre[art$Genre___Photography == 1] <- "Photography"
+art$genre <- factor(art$genre, levels = c("Photography", "Print", "Sculpture",
+                                          "Painting", "Other"))
+
+art$gender <- collapse_dummies(art, c("gender_male", "gender_female",
+                                      "gender_NA"), c("Male", "Female", NA))
+
+art$degree <- collapse_dummies(art, c("no_degree", "undergrad",
+                                      "grad", "degree_NA"),
+                               c("No degree", "Undergrad", "Grad", NA))
+
+art$elite_award <- ifelse(art$elite_award_received == 1, "Received", "Not received")
+
+tier_cols <- grep("^Tier - ", names(art), value = TRUE)
+art$tier <- sub("Tier - ", "Tier ", tier_cols[max.col(as.matrix(art[, tier_cols]), ties.method = "first")])
+country_cols <- grep("^Country - ", names(art), value = TRUE)
+art$country <- sub("Country - ", "", country_cols[max.col(as.matrix(art[, country_cols]), ties.method = "first")])
+
+# Annual average U.S. CPI-U (1982-84 = 100)
+cpi <- data.frame(
+  year = 1996:2012,
+  cpi = c(
+    156.9, 160.5, 163.0, 166.6, 172.2,
+    177.1, 179.9, 184.0, 188.9, 195.3,
+    201.6, 207.3, 215.3, 214.5, 218.1,
+    224.9, 229.6
+  )
+)
+
+# Match each auction year to its annual CPI value
+art$cpi <- cpi$cpi[match(art$year, cpi$year)]
+
+# Express every sale price in 2012 dollars
+art$price_2012 <- art$price_usd * (229.6 / art$cpi)
+art$log_price_2012 <- log(art$price_2012)
+
+# Indicator for auctions after 2008
+art$post_2008 <- ifelse(art$year > 2008, 1, 0)
+```
+
+```{r artist-groups, echo=FALSE}
+# Reconstructed artist groups (the data have no artist identifier).
+# Sales are grouped by traits that do not change for an artist: gender, education,
+# elite-school, and country-of-residence codes, plus inferred birth year
+# (sale year minus age), linking birth years that differ by one.
+living_cols <- grep("^Living - ", names(art), value = TRUE)
+art$living  <- living_cols[max.col(as.matrix(art[, living_cols]), ties.method = "first")]
+art$birth_year <- as.integer(substr(art$eventdate, 1, 4)) - art$age
+
+trait_key <- with(art, paste(gender_male, gender_female, degree_NA, grad, no_degree, undergrad,
+                             edu_NA, edu_abroad, edu_both, edu_domestic,
+                             elite_school, elite_school_NA, living, sep = "|"))
+art$artist_id <- NA_character_
+for (k in unique(trait_key)) {
+  rows   <- which(trait_key == k)
+  births <- sort(unique(art$birth_year[rows]))
+  grp    <- setNames(cumsum(c(1, diff(births) > 1)), births)
+  art$artist_id[rows] <- paste(k, grp[as.character(art$birth_year[rows])])
+}
+art$artist_id <- factor(art$artist_id)
+```
+
+The raw file stores categories as several 0/1 dummy columns, so we combine them into single variables. Unknown gender and degree are stored as their own dummy columns, so we recode them as actual `NA` to count them correctly. The five genre flags have some overlap as well because every item counted as a "Painting" is also flagged as "Others", so we collapse them into one genre variable with "Photography" as the reference level. We applied the same collapsing to auction house tier and country, and recode the elite award indicator as "Received" / "Not received". The unnamed first column of the raw file was renamed `row_id`. Missing previous sale prices were left as `NA` rather than imputed or dropped.
+
+
+We recognize the effect of inflation is present in price, since auction house transactions span many years. For the regression analysis, we manually adjust sale prices in terms of 2012 purchasing power. This was done using values for the annual average US Consumer Price Index for All Urban Consumers (CPI-U) **[2]**.
+
+$$
+Price_{2012,i}=Price_i\times\frac{CPI_{2012}}{CPI_{year_i}}.
+$$
+
+Now that prices across the many auction years are on the same scale, we can draw comparisons across these years. Recognizing that the available data spans the years before and after the 2008 financial crisis, we create an indicator (`post_2008`) to distinguish these market conditions. We also created log-transformed versions of sale price (`log_price`, `log_price_2012`) and artwork size (`log_size`) to use in our analysis, which helped account for the right-skewed distributions of the original variables, as discussed in the "Data Quality" section.
+
+
+
+The dataset does not include an artist name or identifier, so for a sensitivity check on repeated sales, we reconstruct approximate artist groups from characteristics that do not change for an artist: gender, education, elite-school, and country-of-residence codes, and inferred birth year (sale year minus age). This produces `r nlevels(art$artist_id)` groups, fewer than the 590 artists in the sample, because some artists share all of these traits and are grouped together. The extended-model complete-case sample contains 324 of these reconstructed groups.
+
+## Data Quality
+
+### Continuous variables
+
+**Table 1. Summary of continuous variables**
+
+```{r cont-table, echo=FALSE}
+cont_vars <- c("price_usd", "price_2012", "log_price_2012",
+               "size_inchsqr", "age", "year", "solo_show", "group_show",
+               "public_inst", "private_inst", "fest_biennal",
+               "price_usd_prev_5_mean")
+
+cont_tbl <- data.frame(
+  Variable   = cont_vars,
+  Missing    = sapply(art[cont_vars], function(x) sum(is.na(x))),
+  NonMissing = sapply(art[cont_vars], function(x) sum(!is.na(x))),
+  Mean       = sapply(art[cont_vars], mean,   na.rm = TRUE),
+  Median     = sapply(art[cont_vars], median, na.rm = TRUE),
+  SD         = sapply(art[cont_vars], sd,     na.rm = TRUE),
+  IQR        = sapply(art[cont_vars], IQR,    na.rm = TRUE),
+  row.names  = NULL
+)
+
+cont_tbl$Variable <- gsub("_", "\\\\_", cont_tbl$Variable)
+knitr::kable(cont_tbl, format = "latex", booktabs = TRUE, linesep = "", escape = FALSE,
+             digits = 2, format.args = list(big.mark = ","),
+             col.names = c("Variable", "Missing", "Non-missing", "Mean", "Median", "SD", "IQR"))
+```
+
+Nominal sale price is right-skewed, with the mean (\$`r format(round(mean(art$price_usd)), big.mark=",")`) being about `r round(mean(art$price_usd)/median(art$price_usd), 1)` times the median (\$`r format(round(median(art$price_usd)), big.mark=",")`), and the standard deviation being larger than the mean.* The inflation-adjusted mean sale price is \$`r format(round(mean(art$price_2012)), big.mark=",")`, and the inflation-adjusted median is \$`r format(round(median(art$price_2012)), big.mark=",")`, both expressed in 2012 dollars. *The difference between the adjusted mean and median indicates that the right skew remains after inflation adjustment.
+
+Artwork size is also right-skewed (mean `r round(mean(art$size_inchsqr))` versus median `r round(median(art$size_inchsqr))` square inches). The exhibition and acquisition counts are also skewed. For example, the median number of biennial appearances is `r median(art$fest_biennal)`.
+
+Since sale price and size are both right-skewed, this indicates that a relatively small number of observations have particularly large values. We will find that a log transformation is helpful here to reduce the influence of these extreme values, which we confirm later on by achieving a more symmetric histogram distribution. The log transformed variables are then used in the baseline and extended models.
+
+Almost every variable is complete and has no missing values, with the exception of previous sale price, which is missing for `r sum(is.na(art$price_usd_prev_5_mean))` sales because an artist's first recorded sale has no earlier sale to average.
+
+### Categorical variables
+
+**Table 2. Summary of categorical variables**
+
+```{r cat-table, echo=FALSE}
+cat_vars <- c("genre", "gender", "degree", "elite_award", "tier", "country")
+
+cat_tbl <- do.call(rbind, lapply(cat_vars, function(v) {
+  x <- art[[v]]
+  counts <- table(x)
+  data.frame(
+    Variable   = v,
+    Level      = names(counts),
+    N          = as.integer(counts),
+    Missing    = sum(is.na(x)),
+    NonMissing = sum(!is.na(x))
+  )
+}))
+
+# Show each variable's name and missing counts only on its first row
+first_row <- !duplicated(cat_tbl$Variable)
+cat_tbl$Missing[!first_row]    <- NA
+cat_tbl$NonMissing[!first_row] <- NA
+cat_tbl$Variable <- ifelse(first_row, gsub("_", "\\\\_", cat_tbl$Variable), "")
+options(knitr.kable.NA = "")
+knitr::kable(cat_tbl, format = "latex", booktabs = TRUE, linesep = "", escape = FALSE,
+             format.args = list(big.mark = ","),
+             col.names = c("Variable", "Level", "N", "Missing", "Non-missing"))
+```
+
+Photography is the most common genre (`r sum(art$genre == "Photography")` sales), and the "Other" genre has the fewest observations (`r sum(art$genre == "Other")` sales). Most sales are by male artists (`r round(100 * mean(art$gender == "Male", na.rm = TRUE), 1)`% of sales with known gender), at Tier 1 auction houses (`r round(100 * mean(art$tier == "Tier 1"), 1)`%), and in the USA (`r round(100 * mean(art$country == "USA"), 1)`%) or the UK (`r round(100 * mean(art$country == "UK"), 1)`%). Missing values appear only for gender (`r sum(is.na(art$gender))`) and degree (`r sum(is.na(art$degree))`), where "unknown" was recoded as missing. Country has ten categories because the data groups smaller countries under "Others".
+
+## Distributions of Sale Price and Artwork Characteristics
+
+``` {r fig-price, fig.height=3.5, fig.width=7, fig.cap="Distribution of inflation-adjusted sale price (left) and inflation-adjusted log sale price (right).", fig.pos='H', echo=FALSE}
+par(mfrow = c(1, 2))
+hist(art$price_2012, breaks = 40, col = "lightblue",
+     main = "Sale price (2012 USD)", xlab = "Price in 2012 USD")
+hist(art$log_price_2012, breaks = 40, col = "lightblue",
+     main = "Log sale price (2012 USD)",
+     xlab = "log(Price in 2012 USD)")
+par(mfrow = c(1, 1))
+
+```
+
+To confirm whether a log transformation on sale price is appropriate for the model, we examine its distribution and look out for skewness in its histogram. However, even after taking the log, inflation adjusted sale price remains right-skewed. This tells us that most works sell for relatively low prices, while a small number sell for extremely high prices. The histogram of `log_price_2012` is considerably more symmetric than the histogram of `price_2012`, suggesting that the log transformation indeed reduces the influence of extremely high sale prices. Therefore, it is reasonable to continue with `log_price_2012` as the primary response variable for regression analysis.
+
+## Relationships Between Variables
+
+Our research question focuses on how artwork, artist, and market characteristics are associated with auction prices, which the plots below explore through distributions and group differences.
+
+### Inflation-Adjusted Price and Artwork Characteristics
+
+**Sale price by genre**
+
+```{r fig-genre, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price by artwork genre.", fig.pos='H', echo=FALSE}
+boxplot(log_price_2012 ~ genre, data = art, col = "lightgray",
+        xlab = "Genre", ylab = "Log price (2012 USD)",
+        main = "Inflation-adjusted sale price by genre")
+```
+
+```{r genre-med, include=FALSE}
+med <- tapply(art$log_price_2012, art$genre, median, na.rm = TRUE)
+```
+
+`r names(which.max(med))` has the highest median inflation-adjusted log price (`r round(max(med), 2)`, approximately \$`r format(round(exp(max(med))), big.mark=",")` in 2012 dollars), while `r names(which.min(med))` has the lowest (`r round(min(med), 2)`, approximately \$`r format(round(exp(min(med))), big.mark=",")` in 2012 dollars). This indicates that sale prices differ across genres, so `genre` is included as a predictor in the baseline model with Photography as the reference level. Differences across genre might arise from artwork characteristics, so the regression model will be useful in assessing whether the former persist even after accounting for the latter.
+
+**Sale price and artwork size**
+
+```{r fig-size, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price versus log artwork size, with a fitted linear trend.", fig.pos='H', echo=FALSE}
+plot(art$log_size, art$log_price_2012,
+     pch = 16, col = rgb(0, 0, 0, 0.1),
+     xlab = "log(Size, square inches)",
+     ylab = "Log price (2012 USD)",
+     main = "Inflation-adjusted price vs. artwork size")
+abline(lm(log_price_2012 ~ log_size, data = art),
+       col = "red", lwd = 2)
+```
+
+The fitted line slopes upward, suggesting that larger works tend to sell for more. This roughly linear pattern on the log-log scale justifies including the log transformation of artwork size in the baseline model's set of predictors. Still, there is a lot of spread around the fitted line, so size alone doesn't explain auction price variations.
+
+### Inflation-Adjusted Price and Artist Characteristics
+
+**Sale price and artist age**
+
+```{r fig-age, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price versus artist age, with a LOWESS smooth.", fig.pos='H', echo=FALSE}
+plot(art$age, art$log_price_2012,
+     pch = 16, col = rgb(0, 0, 0, 0.1),
+     xlab = "Artist age (years)",
+     ylab = "Log price (2012 USD)",
+     main = "Inflation-adjusted price vs. artist age")
+lines(lowess(art$age, art$log_price_2012),
+      col = "red", lwd = 2)
+```
+
+Across every artist age, there is a broad range of sale prices for their work with no identifiable linear structure. In fact, the fitted line appears almost flat for the sample's age range, suggesting that an artist's age has weak correlation with inflation adjusted sale price. This might be attributed to the construction of the sample itself, where only the top 1,000 ranked artists were chosen. At this marker of "success", age might not directly measure reputation or prestige. Still, age is still useful as a control for an artist's stage in their career and will be included in the baseline model.
+
+#### Sale price by elite award status
+
+```{r fig-award, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price by whether the artist has received an elite award.", fig.pos='H', echo=FALSE}
+boxplot(log_price_2012 ~ elite_award, data = art,
+        col = "lightgray",
+        xlab = "Elite award status",
+        ylab = "Log price (2012 USD)",
+        main = "Inflation-adjusted price by award status")
+```
+
+We might expect that awards may signal name-brand or style recognition and contribute to an artist's reputation among collectors. However, the award and non-award groups have very similar sale price distributions in this sample. Artists who received an elite award only have a slightly higher median log price. The extended regression model can help here in determining whether award status is associated with price after accounting for education, exhibition history, and market characteristics.
+
+#### Sale price by education
+
+```{r fig-degree, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price by artist education category.", fig.pos='H', echo=FALSE}
+boxplot(log_price_2012 ~ degree, data = art,
+        col = "lightgray",
+        xlab = "Education",
+        ylab = "Log price (2012 USD)",
+        main = "Inflation-adjusted price by artist education")
+```
+
+Similarly, we might expect that an artist's education may be related to professional networks and specialized training that benefit sale price. However, the three education groups also have broadly similar distributions. The median log sale prices for artists with graduate and undergraduate degrees only appears to be slightly higher than the median for artists with no degree.
+
+**Sale price and exhibition history**
+
+```{r fig-exhibition, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price versus the log of one plus the number of group exhibitions, with a LOWESS smooth.", fig.pos='H', echo=FALSE}
+plot(log1p(art$group_show), art$log_price_2012,
+     pch = 16, col = rgb(0, 0, 0, 0.1),
+     xlab = "log(1 + number of group exhibitions)",
+     ylab = "Log price (2012 USD)",
+     main = "Inflation-adjusted price vs. exhibition history")
+lines(lowess(log1p(art$group_show), art$log_price_2012),
+      col = "red", lwd = 2)
+```
+
+For group exhibition history, we might expect this to serve as a measure of an artist's exposure and recognition among collectors. To reduce the influence of high exhbition appearances and handle no shows, we use `log1p`which adds 1 to each count before taking the natural logarithm. The fitted line appears nearly flat across the counts of historical group exhibitions. The vertical bars of data points form because group exhibition history is a discrete count. Therefore, vertical spread being so wide indicates that artists with similar exhibition records can still have very different sale prices.
+
+### Inflation-Adjusted Price and Market Characteristics
+
+**Sale price over auction years**
+
+```{r fig-year-trend, fig.height=4, fig.width=6, fig.cap="Annual median inflation-adjusted log sale price from 1996 to 2012. The vertical line marks the end of 2008.", fig.pos='H', echo=FALSE}
+year_median <- aggregate(log_price_2012 ~ year, data = art,
+                         FUN = median, na.rm = TRUE)
+plot(year_median$year, year_median$log_price_2012,
+     type = "b", pch = 16,
+     xlab = "Auction year",
+     ylab = "Median log price (2012 USD)",
+     main = "Inflation-adjusted auction prices over time")
+abline(v = 2008.5, col = "red", lty = 2)
+```
+
+The median inflation adjusted log sale prices appear to fluctuate across the years with very large spikes or dips present, not following one steady trend line. In particular, 2007 experiences the highest peak within the observed years. The median sale price slightly dips in 2008 but still remains relatively high before dropping considerably in 2009. Then, a gradual recovery or increase of median sale price follows through 2012.
+
+**Sale price before and after 2008**
+
+```{r fig-post2008, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price for auctions in 2008 and earlier versus 2009 onward.", fig.pos='H', echo=FALSE}
+boxplot(log_price_2012 ~ factor(post_2008), data = art,
+        names = c("2008 and earlier", "2009 onward"),
+        col = "lightgray",
+        xlab = "Auction period",
+        ylab = "Log price (2012 USD)",
+        main = "Inflation-adjusted prices before and after 2008")
+```
+
+Across the "before" and "after" 2008 financial crisis groups, the median inflation adjusted log sale price is very similar with substantial spread overlapping. While both periods contain high price outliers, the spread of low price outliers is wider for the "after" group. So, while we've observed a drop in the annual median sale price directly after 2008, this pooled comparison suggests there is not a large difference in the overall distribution of sale price.
+
+**Sale price by auction house tier and country**
+
+```{r fig-tier, fig.height=4, fig.width=6, fig.cap="Inflation-adjusted log sale price by auction house tier.", fig.pos='H', echo=FALSE}
+boxplot(log_price_2012 ~ tier, data = art,
+        col = "lightgray",
+        xlab = "Auction house tier",
+        ylab = "Log price (2012 USD)",
+        main = "Inflation-adjusted price by auction house tier")
+```
+
+Auction house tier is important to consider because it may explain differences in the market position, buyer demographic, and artist type/makeup of the auction house. Comparing prices across tiers would help us determine whether market setting is associated with the artwork prices. Through the boxplot distributions, we find a descending pattern of the median inflation adjusted log sale price from higher to lower auction house tiers. While the distributions' spread overlaps, the median sale price is clearly marked higher for Tier 1 auction houses and they have a relatively wider spread as well. The extended model will help assess whether auction house tier remains associated with price after controlling for observed characteristics in the artists, genres, and artwork sizes.
+
+```{r fig-country, fig.height=4.5, fig.width=7, fig.cap="Inflation-adjusted log sale price by auction country.", fig.pos='H', echo=FALSE}
+boxplot(log_price_2012 ~ country, data = art,
+        las = 2, cex.axis = 0.8,
+        col = "lightgray",
+        xlab = "Auction country",
+        ylab = "Log price (2012 USD)",
+        main = "Inflation-adjusted price by auction country")
+```
+
+Across auction house locations, we see through the boxplot distributions that there is considerable variation in median inflation adjusted log sale price. The highest median sale prices belong to China, the UK, and the US, while the lowest correspond to Austria, Swiss, France, Germany, and Dutch. Japan's spread is very low because its distribution is formed by only two observations. Despite the variation, the distributions seem to overlap, but there are unequal sample sizes across the countries.
+
+\clearpage
+
+# Hypotheses of Interest
+
+From the exploratory data analysis conducted, we observed a positive relationship between artwork size and inflation adjusted log sale price. We also learned that the association between artist prestige characteristics and sale price is not as strong as we originally expected. These attributes may be more informative to the model when considered jointly rather than on their own. A final key insight was that, despite median sale prices fluctuating over time and experiencing a sharp dip then recovery after 2008, the overall price distributions from before and after the financial crisis are similar.
+
+Based on these observed associations, we form three hypotheses (H1 - H3) about the relationship between auction prices and artwork, artist, and market characteristics. In our methodology, H1 is examined using the baseline model, while H2 and H3 require extended models.&#x20;
+
+We also consider a fourth question (H4) that builds on the observed relationship between artwork size and sale price: whether this relationship differs across genres. This allows us to examine whether the effect of size is consistent across types of artwork or whether certain genres exhibit stronger size-price relationships.
+
+Our primary hypothesis is:
+
+- **H1 (size).** Larger artworks sell for a higher price, holding other factors constant. $H_0: \beta_1 = 0$ against $H_a: \beta_1 > 0$, where $\beta_1$ is the coefficient on log artwork size in the baseline model.*
+
+Our proposal also includes these three hypotheses:
+
+- **H2 (prestige).** Artist prestige (measured through awards, education, exhibitions, acquisitions) is associated with higher prices after controlling for the artwork characteristics. $H_0$: all prestige coefficients are zero against $H_a$: at least one deviates and is nonzero, tested with a nested F-test.
+
+- **H3 (2008 crisis).** The price markup for prestigious artists increased right after the 2008 financial crisis. $H_0: \delta = 0$ against $H_a: \delta > 0$, where $\delta$ is the coefficient on the interaction between the post-2008 indicator and elite award status.
+
+- **H4 (genre).** The association between artwork size and sale price differs across artwork genres. $H_0$: all log-size-by-genre interaction coefficients are zero against $H_a$: at least one interaction coefficient is nonzero.
+
+# Methods
+
+## Baseline Model
+
+Before fitting the regression models, we adjust prices for inflation by expressing all sale prices in 2012 dollars. This makes prices from different years more comparable in terms of purchasing power. Because our data include international auction locations, the U.S. CPI adjustment is an approximation: it does not account for differences in inflation across countries. Since sale price is right-skewed, our baseline model also uses the natural logarithm of inflation adjusted sale price in 2012 terms.
+
+Our baseline model is:
+
+$$
+\log(Price_{2012,i}) =
+\beta_0 + \beta_1\log(Size_i) + \beta_2Genre_i
++ \beta_3ArtistAge_i + \beta_4Year_i + \epsilon_i.
+$$
+
+Photography is the reference genre. Because both price and size are logged, $\beta_1$ represents that a 1\% increase in size is associated with about a $\beta_1$% change in price, holding the other variables constant. For genre, age and year, which are not logged, a coefficient $b$ corresponds to roughly a $100(e^{b}-1)$% change in price. Including year also captures the general change in price levels over time. Direct interpretations of these insights are discussed in the Results section.
+
+```{r baseline, echo=FALSE}
+baseline <- lm(log_price_2012 ~ log_size + genre + age + year, data = art)
+```
+
+The baseline model assumes that the relationship between log artwork size and log sale price is linear, meaning that a given percentage increase in size is associated with the same percentage change in price regardless of the artwork's initial size. To check whether this assumption adequately captures the relationship, we also estimate a quadratic specification that adds a squared log-size term. This allows the relationship to exhibit curvature, with the significance of the squared term indicating whether the quadratic specification improves model fit. We center log size before squaring it to make the linear coefficient easier to interpret and reduce potential collinearity between the linear and squared terms.
+
+```{r quadratic-size-model, echo=FALSE}
+# test for a nonlinear size-price relationship
+art$log_size_c <- art$log_size - mean(art$log_size, na.rm = TRUE)
+
+quadratic_model <- lm(
+  log_price_2012 ~ log_size_c + I(log_size_c^2) + genre + age + year,
+  data = art
+)
+
+# test whether the quadratic term improves model fit
+quadratic_test <- anova(baseline, quadratic_model)
+quadratic_p <- quadratic_test[["Pr(>F)"]][2]
+```
+
+### Model Assumptions Check
+
+After fitting the baseline model, we needed check whether the regression assumptions held. If not, any inference or estimation could be misleading. Using the Residuals vs. Fitted Values plot, it became clear that the residuals did not scatter around zero randomly, but rather in a U-shape. This indicated that the model under predicted when the artwork was cheapest or most expensive and over predicted at the middle prices. Furthermore, when checking for constant variance, the Residuals vs. Fitted Values plot saw a funnel shape with the spread of residuals increasing with the increase of fitted values. This indicated that homoskedasticity assumption was violated.  We also looked at the Normal Q-Q plot in order to check normality. When plotting the residuals against the normal distribution, we saw that both tails bends away from the line, which pointed towards fatter tails than the normality distribution would indicate. These violations served as a motivator for potential extended models.
+
+## Extended Models
+To investigate H2 and H3, we extend the baseline model to incorporate additional observed artist and market characteristics. We include awards, education, exhibition history, and acquisitions of the artist's work as measures of artist prestige. We also include gender, auction house tier, country, and the post-2008 indicator as observed characteristics that may be associated with auction prices. The exhibition and acquisition counts are right-skewed and include zero values, so we use `log1p(count)`, the natural logarithm of one plus the count, to reduce skewness while retaining observations with zero counts.
+
+The extended model is estimated using ordinary least squares. We first fit a model with the baseline predictors and additional observed market and demographic controls. We then add the prestige measures and use a nested F-test to evaluate their joint contribution (H2). Finally, we add the interaction between elite award status and `post_2008` to investigate whether the award-associated price markup changed after 2008 (H3).
+
+
+```{r extended-models, echo=FALSE}
+extended_vars <- c(
+  "log_price_2012", "log_size", "genre", "age", "year",
+  "gender", "tier", "country", "post_2008", "elite_award", "degree",
+  "solo_show", "group_show", "public_inst", "private_inst", "fest_biennal"
+)
+
+count_vars <- c("solo_show", "group_show", "public_inst", "private_inst", "fest_biennal")
+
+extended_data <- art[complete.cases(art[, extended_vars]), ]
+extended_data$country[extended_data$country == "Japan"] <- "Others"
+extended_data[paste0("log_", count_vars)] <- lapply(extended_data[count_vars], log1p)
+
+market_model <- lm(
+  log_price_2012 ~ log_size + genre + age + year + gender + tier + country + post_2008,
+  data = extended_data
+)
+prestige_model <- update(
+  market_model,
+  . ~ . + elite_award + degree + log_solo_show + log_group_show +
+    log_public_inst + log_private_inst + log_fest_biennal
+)
+interaction_model <- update(prestige_model, . ~ . + elite_award:post_2008)
+
+h2_test <- anova(market_model, prestige_model)
+h2_p <- h2_test[["Pr(>F)"]][2]
+
+interaction_coef_table <- summary(interaction_model)$coefficients
+rn <- rownames(interaction_coef_table)
+interaction_term <- rn[grepl("elite_award", rn, fixed = TRUE) & grepl("post_2008", rn, fixed = TRUE)][1]
+
+h3_row <- interaction_coef_table[interaction_term, ]
+h3_p_one_sided <- pt(h3_row["t value"], df = interaction_model$df.residual, lower.tail = FALSE)
+h3_ci <- confint(interaction_model)[interaction_term, ]
+```
+
+For H4, we add interactions between log artwork size and genre to the prestige model. This allows the size-price slope to differ across genres while retaining the same controls and complete-case sample used for H2 and H3. We then compare the interaction model with the prestige model using a nested F-test to determine whether the genre-specific slopes are jointly different. Separately, the quadratic-size model checks for curvature in the overall size-price relationship.
+
+```{r size-genre-model, echo=FALSE}
+# estimate the size-by-genre interaction model and test H4
+size_genre_model <- update(prestige_model, . ~ . + log_size:genre)
+h4_test <- anova(prestige_model, size_genre_model)
+h4_p <- h4_test[["Pr(>F)"]][2]
+```
+
+The extended models use `r format(nrow(extended_data), big.mark = ",")` complete observations, compared with `r format(nrow(art), big.mark = ",")` transactions in the full dataset. The complete-case restriction is necessary because degree and gender have missing values and all nested models must be estimated on the same observations for their comparisons to be meaningful. Only one complete-case sale took place in Japan, so we group it with "Others" for the extended models.
+
+### Model Assumptions Check
+
+In order to determine whether adding additional artist and market variables resolved violation issues in the linear assumption model, we reran the same Residuals vs Fitted Values and Normal Q-Q plot diagnostic on the extended model. If the same curvature remained for the two plots, possible errors could be that an existing continuous predictor (log size, age, and year) needs to be squared, or an important predictor such as previous sale prices is being excluded from our model. The H4 interaction model also allows us to examine whether the relationship between log size and sale price varies across genres. Another potential flaw in the model could be the treatment of ordinary least squares. Direct interpretations of these diagnostics are discussed in the Results section. Ordinary least squares standard errors in the extended models treat transactions as independent though observations show that the same artists appears more than others.
+
+### Sensitivity Check for Repeated Sales by the Same Artist
+
+Because the same artists appear more than others, transactions are likely correlated. In other words, a more known artist could be more likely to sell their work at higher prices. Ordinary regression fails to account for this correlation which causes the standard errors and the p-values to be underestimated. A potential solution to correlation is to (accounting for the fact that the data excludes artists IDs) use approximate artists groups that we built earlier and perform four diagnostics to determine correlation exists.
+
+These four diagnostics are:
+
+1. **Cluster-robust standard errors** that allow correlation within artist groups and unequal variances **[3]** so that the uncertainty can be recalculated with this correlation in mind without the estimations changing.
+2. **A random intercept model**, which adds a random intercept for each artist group to the interaction model **[4]**:
+$$
+\log(Price_{2012,ij}) = \mathbf{x}_{ij}^\top\boldsymbol\beta + u_j + \epsilon_{ij}, \qquad u_j \sim N(0, \sigma_u^2), \quad \epsilon_{ij} \sim N(0, \sigma^2),
+$$
+where $i$ indexes sales and $j$ indexes artist groups. By changing the intercept based on artist group, we account for each artist group having their own starting price and incorporated random variation between artist groups.
+3. **Artist fixed effects**, each artist group had their own fixed intercept which allowed the model to exclude commonalities like gender or education and learn through comparing sales by the same artist.
+4. **A cluster bootstrap.** We resample artist groups with replacement, keeping all sales from a drawn group together, refit the interaction model to each of 500 resamples, and use the 2.5th and 97.5th percentiles of the estimates as a 95% interval. This does not rely on normal errors or constant variance.
+
+For H4, we also conduct an artist-clustered joint F-test of the size-by-genre interactions to determine whether the differences in size-price relationships across genres remain significant after accounting for repeated sales by the same artist group. Because the groups only approximate the actual artists, these results are a check on how sensitive our conclusions are, not a replacement for the main analysis. Direct interpretations of these diagnostics are discussed in the Results section.
+
+### Splitting the Post-2008 Period
+
+The yearly medians in the EDA showed that prices in 2009 fell but partly recovered afterwards. If the model were to include after 2008 as one variable, it would include both this crash and recovery. We therefore needed to split the time into three periods (up to 2008, 2009, and 2010-2012) to see how the award markup might have behaved differently depending on whether the prices were crashing versus recovering.
+
+```{r repeated-sales, echo=FALSE}
+# H4 clustered joint test of size-by-genre interactions
+cluster_vcov <- function(m) vcovCL(m, cluster = extended_data$artist_id)
+
+# H2 with clustered standard errors
+h2_robust <- waldtest(market_model, prestige_model, vcov = cluster_vcov, test = "F")
+
+# H4 with standard errors clustered by reconstructed artist group
+h4_robust <- waldtest(prestige_model, size_genre_model, vcov = cluster_vcov, test = "F")
+
+# Interaction model with clustered standard errors
+interaction_robust <- coeftest(interaction_model, vcov = cluster_vcov(interaction_model))
+
+# Random intercept model
+interaction_mixed <- lmer(update(formula(interaction_model), . ~ . + (1 | artist_id)),
+                          data = extended_data)
+mixed_coef <- summary(interaction_mixed)$coefficients
+mixed_vc   <- as.data.frame(VarCorr(interaction_mixed))
+icc <- mixed_vc$vcov[mixed_vc$grp == "artist_id"] / sum(mixed_vc$vcov)
+
+# Artist fixed effects (one intercept per artist group), clustered standard errors
+interaction_fe <- lm(update(formula(interaction_model), . ~ . + artist_id),
+                     data = extended_data)
+fe_coef <- coef(interaction_fe)
+fe_vcov <- cluster_vcov(interaction_fe)
+
+
+# H4 random intercept model
+size_genre_mixed <- lmer(
+  update(formula(size_genre_model), . ~ . + (1 | artist_id)),
+  data = extended_data,
+  REML = FALSE
+)
+size_genre_mixed_coef <- summary(size_genre_mixed)$coefficients
+
+# H4 artist fixed effects
+size_genre_fe <- lm(
+  update(formula(size_genre_model), . ~ . + artist_id),
+  data = extended_data
+)
+size_genre_fe_coef <- coef(size_genre_fe)
+size_genre_fe_vcov <- cluster_vcov(size_genre_fe)
+
+# H4 clustered standard errors
+size_genre_robust <- coeftest(
+  size_genre_model,
+  vcov = cluster_vcov(size_genre_model)
+)
+
+# Three-period version of the interaction model
+extended_data$period <- factor(
+  ifelse(extended_data$year <= 2008, "2008 and earlier",
+         ifelse(extended_data$year == 2009, "2009", "2010-2012")),
+  levels = c("2008 and earlier", "2009", "2010-2012"))
+period_model <- update(prestige_model, . ~ . - post_2008 + period + elite_award:period)
+period_robust <- coeftest(period_model, vcov = cluster_vcov(period_model))
+```
+
+```{r bootstrap, echo=FALSE, cache=TRUE}
+# Cluster bootstrap: resample artist groups, keep each group's sales together
+set.seed(139)
+B <- 500
+boot_terms <- c("log_size", "elite_awardReceived", "log_public_inst", "post_2008",
+                interaction_term)
+rows_by_group <- split(seq_len(nrow(extended_data)), droplevels(extended_data$artist_id))
+boot_coefs <- t(replicate(B, {
+  draw <- sample(names(rows_by_group), replace = TRUE)
+  fit  <- lm(formula(interaction_model), data = extended_data[unlist(rows_by_group[draw]), ])
+  coef(fit)[boot_terms]
+}))
+boot_ci <- t(apply(boot_coefs, 2, quantile, probs = c(0.025, 0.975), na.rm = TRUE))
+
+
+# H4 cluster bootstrap
+h4_terms <- grep("log_size:genre|genre.*:log_size",
+                 names(coef(size_genre_model)), value = TRUE)
+
+h4_boot_coefs <- t(replicate(B, {
+  draw <- sample(names(rows_by_group), replace = TRUE)
+  fit <- lm(formula(size_genre_model),
+            data = extended_data[unlist(rows_by_group[draw]), ])
+  coef(fit)[h4_terms]
+}))
+
+h4_boot_ci <- t(apply(h4_boot_coefs, 2, quantile,
+                      probs = c(0.025, 0.975), na.rm = TRUE))
+
+```
+
+# Results
+
+## Baseline Model
+
+**Table 3. Baseline model coefficients and 95% confidence intervals**
+
+```{r baseline-results, echo=FALSE}
+cs <- summary(baseline)$coefficients
+ci <- confint(baseline)
+
+coef_tbl <- data.frame(
+  Term      = c("Intercept", "log(size)", "Genre: Print", "Genre: Sculpture",
+                "Genre: Painting", "Genre: Other", "Artist age", "Auction year"),
+  Estimate  = round(cs[, 1], 4),
+  Std.Error = round(cs[, 2], 4),
+  t.value   = round(cs[, 3], 2),
+  p.value   = fp(cs[, 4]),
+  CI.low    = round(ci[, 1], 4),
+  CI.high   = round(ci[, 2], 4)
+)
+knitr::kable(coef_tbl, format = "latex", booktabs = TRUE, linesep = "", row.names = FALSE,
+             escape = FALSE,
+             col.names = c("Term", "Estimate", "SE", "t", "p-value", "CI low", "CI high"))
+
+# Same baseline model with nominal log price, for comparison
+baseline_nominal <- lm(log_price ~ log_size + genre + age + year, data = art)
+
+# One-sided p-value for H1: beta_log_size > 0
+
+p_one <- pt(cs["log_size", "t value"],
+            df = baseline$df.residual, lower.tail = FALSE)
+```
+
+Holding genre, artist age and year constant, a 1% increase in artwork size is associated with about a `r round(coef(baseline)["log_size"], 3)`% increase in price (95% confidence interval: `r round(ci["log_size", 1], 3)` to `r round(ci["log_size", 2], 3)`). The one-sided p-value for $H_a: \beta_1 > 0$ is `r format.pval(p_one, digits = 3, eps = 1e-4)`, so we `r ifelse(p_one < 0.05, "reject", "fail to reject")` $H_0$ at the 5% level. `r ifelse(p_one < 0.05, "Larger works sell for significantly more, consistent with H1.", "We do not find evidence that larger works sell for more.")`
+
+The model explains `r round(100 * summary(baseline)$r.squared, 1)`% of the variance in log price (adjusted $R^2$ = `r round(summary(baseline)$adj.r.squared, 3)`). Each additional year of artist age is associated with a `r round(100 * (exp(coef(baseline)["age"]) - 1), 1)`% change in price, and each later auction year with a `r round(100 * (exp(coef(baseline)["year"]) - 1), 1)`% change, holding the other variables constant. Genre coefficients are relative to Photography. Fitting the same model to nominal log price gives a `r pct(coef(baseline_nominal)["year"])`% change per auction year, about twice the inflation-adjusted figure, so roughly half of the apparent yearly price growth reflects general inflation.
+
+Because the standard errors ignore repeated sales by the same artist, these p-values and intervals are likely too optimistic.
+
+### Quadratic Size Specification
+
+The quadratic-size model checks whether the baseline's straight-line size term is sufficient. The nested F-test comparing the quadratic model with the original baseline model gives $F$ = `r round(quadratic_test$F[2], 2)` (p-value `r fpt(quadratic_p)`). The estimated coefficient on the centered squared size term is `r round(coef(quadratic_model)["I(log_size_c^2)"], 4)` (p-value `r fpt(summary(quadratic_model)$coefficients["I(log_size_c^2)", "Pr(>|t|)"])`). `r ifelse(quadratic_p < 0.05, "The quadratic term improves fit at the 5% level, suggesting that the size-price relationship is not fully captured by a straight line.", "The quadratic term does not significantly improve fit at the 5% level, so we do not find evidence that the baseline linear size specification needs this additional curvature.")` This check matters because a misspecified linear relationship can leave systematic curvature in the residuals and make the single size coefficient an incomplete summary of how price changes with size. Although the baseline model remains useful for testing H1, the statistically significant, positive quadratic term indicates that the size-price relationship curves upward rather than following a constant linear relationship.
+
+### Diagnostics
+
+```{r baseline-diagnostics, fig.width=8, fig.height=4, fig.cap="Diagnostic plots for the baseline regression model.", fig.pos = 'H', echo=FALSE}
+
+par(mfrow = c(1, 2))
+
+# residuals versus fitted values
+plot(baseline, which = 1)
+
+# normal Q-Q plot
+plot(baseline, which = 2)
+
+par(mfrow = c(1, 1))
+```
+
+The Residuals vs Fitted Values plot shows some curvature in the fitted line, suggesting that the baseline model may not be fully capturing the relationship between the explanatory variables and log sale price. Across the fitted values, the residuals also vary considerably, so the constant variance assumption might be violated here. Additionally, the Normal Q-Q plot displays a clear S-shaped pattern, with deviations from the reference line in both of the tails. This suggests that the residuals have heavier tails than a normal distribution might, so there are considerably high residual values present. According to the these diagnostics, the baseline model doesn't seem to satisfy the linearity, constant variance, and normality assumptions.
+
+These findings motivate further investigation of the model specification and error structure, which we take on through the extended models. In particular, because the dataset contains repeated auction transactions by the same artists, we consider artist-level effects in our extended models to account for unobserved differences between artists and potential dependence among their transactions.
+
+## Extended Model
+
+### H2: Joint Test of Artist Prestige
+
+**Table 4. Nested F-test for the prestige measures**
+
+```{r h2-results, echo=FALSE}
+h2_tbl <- data.frame(
+  Model = c("Market", "Prestige"),
+  Res.df = h2_test$Res.Df,
+  RSS = round(h2_test$RSS, 1),
+  Added.df = c("", h2_test$Df[2]),
+  F = c("", round(h2_test$F[2], 2)),
+  p.value = c("", fp(h2_p)),
+  R2 = round(c(summary(market_model)$r.squared, summary(prestige_model)$r.squared), 3)
+)
+knitr::kable(h2_tbl, format = "latex", booktabs = TRUE, linesep = "",
+             col.names = c("Model", "Res. df", "RSS", "Added df", "F", "p-value", "$R^2$"),
+             escape = FALSE)
+```
+
+By comparing the market model with the prestige variables to the market model without the prestige variables, we see the addition of the prestige measures  gives $F$ = `r round(h2_test$F[2], 2)` on `r h2_test$Df[2]` and `r format(h2_test$Res.Df[2], big.mark = ",")` degrees of freedom (p-value `r fpt(h2_p)`). We therefore reject the null hypothesis $H_0$ that all prestige coefficients are zero. This shows that the prestige variables do improve the model. Furthermore, $R^2$ increases from `r round(summary(market_model)$r.squared, 3)` to `r round(summary(prestige_model)$r.squared, 3)`.
+
+### H3: Award Markup Before and After 2008
+
+**Table 5. Extended model coefficients and 95\% confidence intervals**
+
+```{r extended-results, echo=FALSE}
+show_terms <- c("elite_awardReceived", "degreeNo degree", "degreeUndergrad",
+                "log_solo_show", "log_group_show", "log_public_inst",
+                "log_private_inst", "log_fest_biennal", "post_2008", interaction_term)
+show_labels <- c("Elite award (received)", "Degree: no degree (vs. grad)",
+                 "Degree: undergrad (vs. grad)", "log(1 + solo shows)",
+                 "log(1 + group shows)", "log(1 + public acquisitions)",
+                 "log(1 + private acquisitions)", "log(1 + festivals/biennials)",
+                 "Post-2008", "Elite award x post-2008")
+ext_ci <- confint(interaction_model)
+ext_tbl <- data.frame(
+  Term     = show_labels,
+  Estimate = round(interaction_coef_table[show_terms, "Estimate"], 3),
+  SE       = round(interaction_coef_table[show_terms, "Std. Error"], 3),
+  CI.low   = round(ext_ci[show_terms, 1], 3),
+  CI.high  = round(ext_ci[show_terms, 2], 3),
+  p.value  = fp(interaction_coef_table[show_terms, "Pr(>|t|)"])
+)
+knitr::kable(ext_tbl, format = "latex", booktabs = TRUE, linesep = "", row.names = FALSE,
+             escape = FALSE,
+             col.names = c("Term", "Estimate", "SE", "CI low", "CI high", "p-value"))
+```
+
+Table 5 reports the prestige, post-2008, and interaction coefficients from the interaction model; all other controls are included but not shown. We see that before
+ 2009, artists with an elite award sold their work for about `r pct(interaction_coef_table["elite_awardReceived", "Estimate"])`% more than artists without one, holding the other variables constant. However the strongest association was in public acquisitions. A 10% increase in one plus the number of public acquisitions is associated with a `r round(100 * (1.1^interaction_coef_table["log_public_inst", "Estimate"] - 1), 1)`% higher price of artwork. Furthermore, no education was associated with lower prices. Artists without degrees sold their artwork for `r abs(pct(interaction_coef_table["degreeNo degree", "Estimate"]))`% less than artists with a graduate degree. Other observations included solo show and private acquisition had negative coefficients, but this could be due to overlap with other counts.
+
+
+The interaction coefficient is $\hat\delta$ = `r round(h3_row["Estimate"], 3)` (95% CI: `r round(h3_ci[1], 3)` to `r round(h3_ci[2], 3)`). This means the award markup after 2008 was about `r abs(pct(h3_row["Estimate"]))`% `r ifelse(h3_row["Estimate"] > 0, "larger", "smaller")` than before. The one-sided p-value for $H_a: \delta > 0$ is `r signif(h3_p_one_sided, 3)`, so we `r ifelse(h3_p_one_sided < 0.05, "reject", "fail to reject")` the null hypothesis $H_0$. `r if (h3_row["Estimate"] < 0) "The estimate points in the opposite direction from H3: the markup for award-winning artists appears to have shrunk, not grown, after 2008." else ""` Prices overall were about `r abs(pct(interaction_coef_table["post_2008", "Estimate"]))`% `r ifelse(interaction_coef_table["post_2008", "Estimate"] < 0, "lower", "higher")` after 2008 for artists without an award, holding the year trend and other variables constant.
+
+### H4: Genre Differences in the Size-Price Relationship
+
+**Table 6. Nested F-test for size-by-genre interactions**
+
+```{r h4-results, echo=FALSE}
+h4_tbl <- data.frame(
+  Model = c("Prestige", "Size x genre"),
+  Res.df = h4_test$Res.Df,
+  RSS = round(h4_test$RSS, 1),
+  Added.df = c("", h4_test$Df[2]),
+  F = c("", round(h4_test$F[2], 2)),
+  p.value = c("", fp(h4_p)),
+  R2 = round(c(summary(prestige_model)$r.squared, summary(size_genre_model)$r.squared), 3)
+)
+knitr::kable(h4_tbl, format = "latex", booktabs = TRUE, linesep = "",
+             col.names = c("Model", "Res. df", "RSS", "Added df", "F", "p-value", "$R^2$"),
+             escape = FALSE)
+```
+
+By comparing the prestige model with the model that includes size-by-genre interactions, we see that the addition of these interactions gives $F$ = `r round(h4_test$F[2], 2)` on `r h4_test$Df[2]` and `r format(h4_test$Res.Df[2], big.mark = ",")` degrees of freedom (p-value `r fpt(h4_p)`). We therefore `r ifelse(h4_p < 0.05, "reject", "fail to reject")` the null hypothesis that the size-price relationship is the same across all genres. This suggests that the relationship between artwork size and sale price differs across at least some genres. When standard errors are clustered by reconstructed artist group, the test gives $F$ = `r round(h4_robust[2, "F"], 2)` (p-value `r fpt(h4_robust[2, "Pr(>F)"])`). `r ifelse(h4_robust[2, "Pr(>F)"] < 0.05, "The result remains statistically significant, indicating that the genre differences are robust to accounting for dependence within artist groups.", "The result is no longer statistically significant, suggesting that the evidence of genre differences is sensitive to accounting for dependence within artist groups.")`
+
+```{r size-genre-plot, fig.width=7, fig.height=4, fig.cap="Predicted log sale price across artwork size by genre, from the size-by-genre interaction model.", fig.pos='H', echo=FALSE}
+genre_levels <- levels(extended_data$genre)
+size_grid <- seq(min(extended_data$log_size), max(extended_data$log_size), length.out = 100)
+plot_grid <- expand.grid(log_size = size_grid, genre = genre_levels)
+plot_grid$genre <- factor(plot_grid$genre, levels = genre_levels)
+new_data <- extended_data[rep(1, nrow(plot_grid)), , drop = FALSE]
+new_data$log_size <- plot_grid$log_size
+new_data$genre <- plot_grid$genre
+plot_grid$predicted <- predict(size_genre_model, newdata = new_data)
+
+plot(range(plot_grid$log_size), range(plot_grid$predicted), type = "n",
+     xlab = "Log artwork size", ylab = "Predicted log sale price",
+     main = "Predicted size-price relationship by genre")
+for (i in seq_along(genre_levels)) {
+  g <- genre_levels[i]
+  d <- plot_grid[plot_grid$genre == g, ]
+  lines(d$log_size, d$predicted, col = i, lwd = 2)
+}
+legend("topleft", legend = genre_levels, col = seq_along(genre_levels),
+       lty = 1, lwd = 2, bty = "n")
+```
+
+The plot displays the fitted size-price relationships across genres while holding the other model covariates at the values of one observed complete-case transaction. All five genres show a positive relationship between log artwork size and predicted log sale price, but the strength of this relationship varies. Photography has the steepest fitted slope, followed by sculpture and print, while painting and Other have considerably flatter slopes. The lines also cross, indicating that the differences in predicted prices across genres depend partly on artwork size. These patterns illustrate the genre-specific slopes estimated by the interaction model, while the joint tests above provide the formal inference for H4.
+
+### Diagnostics: Extended Model
+
+```{r extended-diagnostics, fig.width=8, fig.height=4, fig.cap="Diagnostic plots for the extended regression model.", fig.pos='H', echo=FALSE}
+par(mfrow = c(1, 2))
+plot(interaction_model, which = 1)
+plot(interaction_model, which = 2)
+par(mfrow = c(1, 1))
+```
+
+```{r h4-diagnostics, fig.width=8, fig.height=4, fig.cap="Diagnostic plots for the H4 size-by-genre interaction model.", fig.pos='H', echo=FALSE}
+par(mfrow = c(1, 2))
+plot(size_genre_model, which = 1)
+plot(size_genre_model, which = 2)
+par(mfrow = c(1, 1))
+```
+
+
+```{r extended-diag-calc, include=FALSE}
+res_e <- resid(interaction_model)
+fit_e <- fitted(interaction_model)
+dec_e <- cut(fit_e, quantile(fit_e, 0:10 / 10), include.lowest = TRUE, labels = FALSE)
+bin_mean_e <- tapply(res_e, dec_e, mean)
+bin_sd_e   <- tapply(res_e, dec_e, sd)
+bp_e <- bptest(interaction_model)
+
+# Multicollinearity in the prestige model (before the interaction is added)
+vif_p <- vif(prestige_model)
+adj_vif <- vif_p[, "GVIF^(1/(2*Df))"]
+
+# H4 diagnostic calculations
+res_h4 <- resid(size_genre_model)
+fit_h4 <- fitted(size_genre_model)
+dec_h4 <- cut(fit_h4, quantile(fit_h4, 0:10 / 10),
+              include.lowest = TRUE, labels = FALSE)
+bin_sd_h4 <- tapply(res_h4, dec_h4, sd)
+bp_h4 <- bptest(size_genre_model)
+
+```
+
+The extended model explains more variation in price than the baseline model with the extended model showing (`r round(100 * summary(interaction_model)$r.squared, 1)`% versus the baseline model showing `r round(100 * summary(baseline)$r.squared, 1)`%). However the diagnostic issues still persist. The Residual vs. Fitted Values plot still shows the same U-shape with residuals being more positive at lower and higher fitted prices: the average residual is `r round(bin_mean_e[1], 2)` in the lowest decile of fitted values and `r round(bin_mean_e[10], 2)` in the highest, but `r round(min(bin_mean_e), 2)` in the middle. Furthermore, the violation of constant variance continues in the extended model. The residual spread increases at higher fitted prices, as reflected in the residual standard deviations across fitted-value deciles (from `r round(bin_sd_e[1], 2)` to `r round(max(bin_sd_e), 2)`). The Breusch–Pagan test also indicates evidence of heteroskedasticity (p-value `r fpt(bp_e$p.value)`). However, with over 30,000 observations, the Central Limit Theorem supports approximate normality of the coefficient estimates for inference, even when the residuals themselves are not normally distributed, but this also has a tradeoff. Unequal variance and the repeating the same artists in many rows mean the ordinary least squares standard errors are likely too small. We examine how much this matters in the next section.
+
+We also check for multicollinearity using generalized variance inflation factors for the prestige model. The largest adjusted value, GVIF$^{1/(2\,df)}$, is `r round(max(adj_vif), 2)` (for `r gsub("_", "\\\\_", names(which.max(adj_vif)))`), below the common threshold of $\sqrt{5} \approx 2.24$. The exhibition and acquisition counts are correlated with one another, which helps explain why some of them have negative coefficients when they are included together, but the correlation is not severe enough to make the estimates unstable.
+
+We also examine the diagnostic plots for the H4 size-by-genre interaction model. The Residuals vs. Fitted Values plot continues to show the same U-shaped pattern, with residuals being more positive at lower and higher fitted prices and more negative in the middle. Furthermore, the violation of constant variance continues in the H4 model. The residual standard deviations across fitted-value deciles range from `r round(min(bin_sd_h4), 2)` to `r round(max(bin_sd_h4), 2)`, and the Breusch--Pagan test gives a p-value of `r fpt(bp_h4$p.value)`. The Normal Q-Q plot also shows similar deviations from the reference line, indicating that the residuals continue to depart from normality. Overall, adding the size-by-genre interactions does not appear to resolve the diagnostic issues observed in the extended model.
+
+### Sensitivity Check: Repeated Sales by the Same Artist
+
+**Table 7. Key coefficients (95\% intervals) under five approaches to repeated sales**
+
+```{r repeated-sales-results, echo=FALSE, results="asis"}
+
+key_terms  <- c("log_size", "elite_awardReceived", "log_public_inst",
+                "post_2008", interaction_term)
+key_labels <- c("log(size)", "Elite award (received)",
+                "log(1 + public acq.)", "Post-2008",
+                "Elite award x post-2008")
+
+ci_txt <- function(est, se) {
+  if (is.na(est) || is.na(se)) return("not estimable")
+  sprintf("%.3f [%.3f, %.3f]", est, est - 1.96 * se, est + 1.96 * se)
+}
+
+mixed_txt <- sapply(key_terms, function(k)
+  ci_txt(mixed_coef[k, "Estimate"], mixed_coef[k, "Std. Error"]))
+
+fe_txt <- sapply(key_terms, function(k)
+  if (is.na(fe_coef[k])) "not estimable"
+  else ci_txt(fe_coef[k], sqrt(fe_vcov[k, k])))
+
+sens_tbl <- data.frame(
+  Term = key_labels,
+  OLS = sapply(key_terms, function(k)
+    ci_txt(interaction_coef_table[k, 1], interaction_coef_table[k, 2])),
+  Clustered = sapply(key_terms, function(k)
+    ci_txt(interaction_robust[k, 1], interaction_robust[k, 2])),
+  Mixed = mixed_txt,
+  FE = fe_txt,
+  Boot = sprintf("%.3f [%.3f, %.3f]", coef(interaction_model)[key_terms],
+                  boot_ci[key_terms, 1], boot_ci[key_terms, 2])
+)
+
+# H4 interaction coefficient estimates
+h4_labels <- paste("Size x", sub("log_size:genre", "", h4_terms))
+
+h4_tbl <- data.frame(
+  Term = h4_labels,
+  OLS = sapply(h4_terms, function(k)
+    ci_txt(coef(size_genre_model)[k],
+           summary(size_genre_model)$coefficients[k, "Std. Error"])),
+  Clustered = sapply(h4_terms, function(k)
+    ci_txt(size_genre_robust[k, 1], size_genre_robust[k, 2])),
+  Mixed = sapply(h4_terms, function(k)
+    ci_txt(size_genre_mixed_coef[k, "Estimate"],
+           size_genre_mixed_coef[k, "Std. Error"])),
+  FE = sapply(h4_terms, function(k)
+    if (is.na(size_genre_fe_coef[k])) "not estimable"
+    else ci_txt(size_genre_fe_coef[k],
+                sqrt(size_genre_fe_vcov[k, k]))),
+  Boot = sprintf("%.3f [%.3f, %.3f]",
+                 coef(size_genre_model)[h4_terms],
+                 h4_boot_ci[h4_terms, 1], h4_boot_ci[h4_terms, 2])
+)
+
+sens_tbl <- rbind(sens_tbl, h4_tbl)
+
+cat("\\begingroup\\scriptsize\\setlength{\\tabcolsep}{3pt}\n")
+print(knitr::kable(sens_tbl, format = "latex", booktabs = TRUE,
+                   linesep = "", row.names = FALSE,
+                   col.names = c("Term", "OLS", "OLS, clustered SE",
+                                 "Random intercept", "Artist fixed effects",
+                                 "Cluster bootstrap"),
+                   align = "lccccc"))
+cat("\\endgroup\n")
+
+```
+
+Table 6 compares the coefficients under each approach, using the `r nlevels(droplevels(extended_data$artist_id))` reconstructed artist groups in the extended sample. Once the repeated artists are accounted for, the intervals widen. The table also includes the four H4 size-by-genre interaction coefficients, which measure differences in the size-price relationship relative to Photography.
+
+- **H1 (size).** The size coefficient is positive and its interval excludes zero under every approach (`r round(fe_coef["log_size"], 3)` with artist fixed effects), so the H1 conclusion does not depend on how repeated sales are handled.
+- **H2 (prestige).** The prestige measures remain jointly significant with clustered standard errors ($F$ = `r round(h2_robust$F[2], 2)`, p-value `r fpt(h2_robust[2, "Pr(>F)"])`). Public acquisitions have a positive association whose interval excludes zero in every column, so it is statistically significant. However the award effect does not hold under fixed effects. With only 48 groups having variation in award status this outcome could be contributed to the limited information available from the 48 groups with variation in award status.
+- **H3 (2008 crisis).** The interaction between elite award status and post-2008 is statistically significant under ordinary least squares, but the estimated effect is negative, opposite to the direction predicted by H3. Once repeated sales are accounted for, the interaction is no longer statistically significant (clustered p-value `r fpt(interaction_robust[interaction_term, "Pr(>|t|)"])`; random-intercept p-value `r fpt(mixed_coef[interaction_term, "Pr(>|t|)"])`). Although the OLS estimate is statistically different from zero, this result is not robust to accounting for repeated sales. We therefore find no robust evidence that the award markup grew after 2008.
+
+- **H4 (size by genre).** H4 is assessed separately through the nested comparison between the prestige model and the size-by-genre model. The artist-clustered joint test gives $F$ = `r round(h4_robust[2, "F"], 2)` (p-value `r fpt(h4_robust[2, "Pr(>F)"])`), providing a repeated-sales-robust test of whether the genre-specific size slopes are jointly different. The individual interaction estimates are negative across all five approaches, indicating weaker size-price relationships relative to Photography in the other genres. However, some intervals include zero, so the evidence for individual genre differences is less consistent than the overall pattern. The joint clustered test remains the formal test of H4.
+
+In the random intercept model, the intraclass correlation is `r round(icc, 2)`: about `r round(100 * icc)`% of the remaining variation in log price is between artist groups, which confirms a strong linkage between repeated sales.
+
+### Splitting the Post-2008 Period
+
+**Table 8. Period and award interaction coefficients, with standard errors clustered by artist group**
+
+```{r period-results, echo=FALSE}
+period_terms <- c("period2009", "period2010-2012",
+                  grep("elite_awardReceived:period|period.*:elite_awardReceived",
+                       rownames(period_robust), value = TRUE))
+period_tbl <- data.frame(
+  Term     = c("2009 (vs. 2008 and earlier)", "2010--2012 (vs. 2008 and earlier)",
+               "Elite award x 2009", "Elite award x 2010--2012"),
+  Estimate = round(period_robust[period_terms, 1], 3),
+  SE       = round(period_robust[period_terms, 2], 3),
+  Pct      = pct(period_robust[period_terms, 1]),
+  p.value  = fp(period_robust[period_terms, 4])
+)
+knitr::kable(period_tbl, format = "latex", booktabs = TRUE, linesep = "", row.names = FALSE,
+             escape = FALSE, col.names = c("Term", "Estimate", "SE", "\\% change", "p-value"))
+```
+
+For artists without an elite award, fitted prices were about `r abs(period_tbl$Pct[1])`% below the pre-2009 trend in 2009 and `r abs(period_tbl$Pct[2])`% below it in 2010--2012, holding the other variables constant. This matches the drop and partial recovery seen in the yearly medians. Neither interaction is statistically significant (p-values `r fpt(period_robust[period_terms[3], 4])` and `r fpt(period_robust[period_terms[4], 4])`), so the award markup did not change detectably in either the year of the drop or the recovery. Splitting the post-2008 period therefore does not change the H3 conclusion.
+
+# Conclusions and Discussions
+
+Our project examined how artwork, artist, and market characteristics are associated with contemporary art auction prices and whether those relationships changed around the 2008 financial crisis.
+
+Our first, primary hypothesis was that larger artworks sell for a higher price, holding other factors constant. Our conclusion was that this is true, larger works do sell for more.In the baseline model, a 1% increase in size is associated with about a 0.389% higher inflation-adjusted price (95% CI: 0.379 to 0.399; one-sided p-value < 0.0001). The result holds in the extended model under every approach to  repeated sales. We got estimates of 0.378 with clustered standard errors (95% CI: 0.332 to 0.423), 0.408 with random intercepts (95% CI: 0.400 to 0.417), 0.410 with artist fixed effects (95% CI: 0.361 to 0.459), and 0.378 with the cluster bootstrap (95% CI: 0.340 to 0.429). This therefore does not depend on how repeated sales are handled.
+
+Our second hypothesis was that artist prestige (measured through awards, education, exhibitions, acquisitions) is associated with higher prices after controlling for the artwork characteristics. The nested F-test supports this. Adding the prestige measures gives $F$ = 254.96 on 8 and 32,255 degrees of freedom (p-value < 0.0001) and raises $R^2$ from 0.444 to 0.477. The result holds with clustered standard errors ($F$ = 8.03, p-value < 0.0001). Of the individual measures, public institution acquisitions have the most consistent positive association, and the interval excludes zero under every approach (0.203 with artist fixed effects, 95% CI: 0.077 to 0.329). The elite award association is less robust. It is positive under OLS (0.273), clustered standard errors, random intercepts, and the cluster bootstrap, but the interval includes zero under artist fixed effects (0.199, 95% CI: -0.124 to 0.522).
+
+
+Our third hypothesis was that the price markup for prestigious artists increased right after the 2008 financial crisis. We found no evidence of this. The estimated interaction is negative (-0.061, 95% CI: -0.113 to -0.009), the opposite direction from H3 (one-sided p-value 0.989). It is statistically significant only under OLS ignoring repeated sales. It is not significant with clustered standard errors (p-value 0.356), the random intercept model (p-value 0.726), artist fixed effects, or the cluster bootstrap (95% CI: -0.185 to 0.067). Splitting the post 2008 period into 2009 and 2010-2012 gives the same conclusion (interaction p-values 0.811 and 0.334), even though prices for artists without an award were about 27.4% lower in 2009 and 19.8% lower in 2010-2012 than the earlier trend.
+
+Our fourth hypothesis asked whether the association between artwork size and sale price differs across genres. The nested F-test for the size-by-genre interactions has a p-value of < 0.0001, while the artist-clustered test also has a p-value of < 0.0001. Both tests provide statistical evidence that the size-price association varies across genres. The individual interaction estimates are negative across all four non-reference genres, indicating that the association between artwork size and sale price is weaker relative to Photography in Print, Sculpture, Painting, and Other. The size-price relationship differs most from Photography in Painting and Other.
+
+The quadratic-size check compares the linear baseline with a specification that allows curvature in the size-price relationship. Its nested-test p-value is `r fpt(quadratic_p)`. `r ifelse(quadratic_p < 0.05, "This indicates that the quadratic term improves the baseline fit, so the size association may not be constant across the full range of observed artwork sizes.", "This does not provide evidence that adding curvature improves the baseline model; the simpler linear size specification remains adequate on this test.")` We include this check because the baseline diagnostics suggested possible nonlinearity, and a quadratic term tests that possibility directly.
+
+Overall, artwork size and public institution recognition are the most reliable predictors associated with price. The extended model explains 47.7% of the variation in log price, so much of the variation remains unexplained. The diagnostics show that the linearity and constant variance assumptions are not fully met so these results are associations, not causal effects and the challenges below limit how far they generalize. A true artist identifier and data on unsold works would be useful additions for future work.
+
+## Challenges
+
+Several limitations of the dataset and research design affect how the results should be interpreted, including the selection of artists and transactions, the treatment of repeated sales, and the scope and measurement of the available data.
+
+### Sample Selection
+
+Artists were manually selected for this dataset based on their January 2015 ArtFacts.net rankings of the top 1,000 contemporary living artists. As a result, the sample primarily captures artists who had achieved relatively high rankings by 2015 and does not represent the full range of contemporary artists active in the auction market. Artists with lower rankings, less established careers, or limited auction presence are underrepresented or excluded entirely. This selection may also introduce survivorship and selection bias, since artists included in the dataset were identified based on their standing several years after much of the auction activity being analyzed had already occurred. Some artists may have gained recognition or prominence after the earlier sales in the sample, while others who were active during the period may not have remained highly ranked by 2015. Consequently, the relationships estimated in our models may differ from those that would be observed across the broader contemporary art market. The results of our analysis describe this selected group but are difficult to reasonably generalize to the art market as a whole.
+
+Also, many artist-level characteristics, including awards, exhibition history, and institutional acquisitions, were collected from publicly available sources around 2015. Because the auction transactions span 1996 to 2012, some of these measures may reflect recognition or achievements that occurred after the sales being analyzed. This creates a potential reverse-causality concern, so the estimated relationships between artist prestige and sale prices should be interpreted as associations rather than evidence that prestige necessarily preceded or caused higher prices.
+
+### Repeated Sales and Missing Artist Identifier
+
+The dataset contains repeated auction transactions by the same artists, but the data available for this project do not include an artist identifier or grouping variable. Our main models therefore control for the observed artist characteristics available in the dataset but cannot fully account for unobserved artist-level differences or within-artist dependence across repeated sales. For example, multiple transactions by the same artist may share underlying characteristics, such as reputation, artistic style, and market demand, that are not fully captured by the available predictors. As a result, conventional OLS standard errors, p-values, and confidence intervals may be too optimistic because they treat observations as independent.
+
+To assess how much this matters, we reconstructed approximate artist groups from characteristics that do not change for an artist and used them for clustered standard errors, a random intercept model, artist fixed effects, and a cluster bootstrap. These approaches allow us to examine whether the estimated relationships and statistical conclusions are sensitive to accounting for repeated transactions within artists. Still, these groups are only an approximation since some combine several artists, and inconsistent records could split one artist's sales. This limits how accurately we can identify within-artist dependence and estimate artist-level effects. With a true artist identifier, we could group transactions more reliably and estimate artist-level effects more precisely.
+
+### Unsold Works
+
+The dataset excludes sales that were not completed or sales that failed. As a result, our analysis does not describe the full set of artworks offered at auction, but only those that were successfully sold. This is important because artworks that fail to sell may differ systematically from those that do. For example, works with high reserve prices, limited buyer interest, less established artists, or characteristics that make them more difficult to sell may be more likely to remain unsold. By excluding these transactions, the dataset may overrepresent artworks that attracted sufficient demand to result in a completed sale. This introduces the possibility of selection bias, since the factors associated with whether an artwork sells may also be related to its eventual price. Also, the estimated relationships reflect prices conditional on a successful auction and may not capture the factors that influence the likelihood of a sale or the broader dynamics of auction demand. Including information on unsold lots and failed auctions would allow us to examine both the probability of a successful sale and the prices of works that do sell.
+
+### Time Period
+
+The dataset spans 1996 to 2012, so the findings describe historical market conditions rather than the contemporary art market today, in the 2020s. During this period, the art market may have differed from more recent conditions in terms of buyer composition, auction activity, pricing trends, and the growing role of online sales and global participation. As a result, the relationships between artwork characteristics, artist prestige, and sale prices identified in this analysis may not hold to the same extent in the current market. The analysis of the 2008 financial crisis is also limited to the early years immediately following the downturn, so it cannot capture longer-term changes in the art market or determine whether the observed price patterns persisted over time. A dataset extending beyond 2012 would allow us to examine whether these relationships have remained consistent across more recent market conditions.
+
+### Inflation Adjustment
+
+We adjust sale prices to 2012 purchasing power using annual average U.S. CPI-U values. However, because the dataset includes international auction transactions, applying U.S. inflation rates to all sales is an approximation that does not account for differences in inflation across countries. So, the adjusted prices may not fully reflect changes in purchasing power in the countries where the transactions took place. Using country-specific inflation measures would provide a more accurate adjustment for international sales. In addition, because auction prices are expressed in U.S. dollars, exchange-rate movements may affect the recorded values of international transactions, particularly during periods of substantial currency fluctuations. These effects could contribute to observed price changes independently of changes in local art-market conditions.
+
+### Unobserved Market and Artwork Characteristics
+
+Auction prices may also depend on characteristics not represented in the available predictors, such as artwork condition, authenticity, exhibition context, and collector preferences. These omitted variables may contribute to the unexplained variation in sale prices and may also be related to the predictors included in the models. If these characteristics are correlated with the included predictors, their omission may introduce omitted variable bias, so some estimated relationships may partly reflect the influence of factors not captured by the models. Including more detailed information about individual artworks and market conditions could help reduce this limitation.
+
+# References {-}
+
+[1] Lee, K., Park, J., Goree, S., Crandall, D., and Ahn, Y.-Y. (2024). Social signals predict contemporary art prices better than visual features, particularly in emerging markets. Scientific Reports, 14, 11615. [https://doi.org/10.1038/s41598-024-60957-z](https://doi.org/10.1038/s41598-024-60957-z)
+
+[2] U.S. Bureau of Labor Statistics. Consumer Price Index for All Urban Consumers (CPI-U), U.S. city average, all items, annual averages (series CUUR0000SA0). [https://www.bls.gov/cpi/](https://www.bls.gov/cpi/)
+
+[3] Cameron, A. C., and Miller, D. L. (2015). A practitioner's guide to cluster-robust inference. Journal of Human Resources, 50(2), 317--372. [https://doi.org/10.3368/jhr.50.2.317](https://doi.org/10.3368/jhr.50.2.317)
+
+[4] Bates, D., Mächler, M., Bolker, B., and Walker, S. (2015). Fitting linear mixed-effects models using lme4. Journal of Statistical Software, 67(1), 1--48.
+
+\newpage
+
+# Appendix: R Code {-}
+
+```{r appendix-code, ref.label=setdiff(knitr::all_labels(), "appendix-code"), echo=TRUE, eval=FALSE}
+```
